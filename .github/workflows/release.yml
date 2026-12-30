@@ -1,0 +1,36 @@
+name: Release
+# Called by the repositories for each version tag. Creates the release page with
+# the text of that version from CHANGELOG.md.
+on:
+  workflow_call:
+permissions:
+  contents: read
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          options=(--repo "$REPOSITORY" --verify-tag --title "$TAG")
+          if [[ $TAG == *-* ]]; then options+=(--prerelease); fi
+          if [[ -f CHANGELOG.md ]]; then
+            awk -v tag="${TAG#v}" '
+              /^## / { found = ($2 == tag || $2 == "v" tag); next }
+              found' CHANGELOG.md | sed '/./,$!d' >"$RUNNER_TEMP/notes"
+          fi
+          if [[ -s $RUNNER_TEMP/notes ]]; then
+            options+=(--notes-file "$RUNNER_TEMP/notes")
+          else
+            options+=(--generate-notes)
+          fi
+          gh release create "$TAG" "${options[@]}"
