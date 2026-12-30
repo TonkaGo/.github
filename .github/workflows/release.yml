@@ -1,8 +1,17 @@
 name: Release
-# Called by the repositories for each version tag. Creates the release page with
-# the text of that version from CHANGELOG.md.
+# Called by the repositories for each version tag such as 2026.12.0. Adds the
+# tag that Go needs and creates the release page with the text of that version
+# from CHANGELOG.md.
+#
+# Go puts major versions above 1 into the import path. The Go tag therefore
+# carries year and month as its minor version: 2026.12.0 is v1.202612.0.
 on:
   workflow_call:
+    inputs:
+      modules:
+        description: Folders with a Go module of their own, separated by spaces
+        type: string
+        default: ""
 permissions:
   contents: read
 jobs:
@@ -11,21 +20,37 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ github.ref_name }}
+      REPOSITORY: ${{ github.repository }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - name: Create the release
+      - name: Add the Go tag
         env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
-          REPOSITORY: ${{ github.repository }}
+          MODULES: ${{ inputs.modules }}
+        run: |
+          [[ $TAG =~ ^(20[0-9]{2})\.([1-9]|1[0-2])\.([0-9]+(-[a-z]+\.[0-9]+)?)$ ]] ||
+            { echo "$TAG is no version such as 2026.12.0" >&2; exit 1; }
+          go=$(printf 'v1.%s%02d.%s' "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}")
+          for tag in "$go" $(printf "%s/$go " $MODULES); do
+            [[ $tag == /* ]] && continue
+            # A second run finds the tag of the first one.
+            if sha=$(gh api "repos/$REPOSITORY/git/ref/tags/$tag" -q .object.sha 2>/dev/null); then
+              [[ $sha == "$GITHUB_SHA" ]] || { echo "$tag exists on another commit" >&2; exit 1; }
+            else
+              gh api "repos/$REPOSITORY/git/refs" -f "ref=refs/tags/$tag" -f "sha=$GITHUB_SHA" --silent
+            fi
+          done
+      - name: Create the release
         run: |
           options=(--repo "$REPOSITORY" --verify-tag --title "$TAG")
           if [[ $TAG == *-* ]]; then options+=(--prerelease); fi
           if [[ -f CHANGELOG.md ]]; then
-            awk -v tag="${TAG#v}" '
-              /^## / { found = ($2 == tag || $2 == "v" tag); next }
+            awk -v tag="$TAG" '
+              /^## / { found = ($2 == tag); next }
               found' CHANGELOG.md | sed '/./,$!d' >"$RUNNER_TEMP/notes"
           fi
           if [[ -s $RUNNER_TEMP/notes ]]; then
